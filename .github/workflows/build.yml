@@ -17,7 +17,7 @@ jobs:
           android {
               namespace 'com.my.jarvis'
               compileSdk 34
-              defaultConfig { applicationId 'com.my.jarvis'; minSdk 26; targetSdk 33; versionCode 7; versionName '7.0' }
+              defaultConfig { applicationId 'com.my.jarvis'; minSdk 26; targetSdk 33; versionCode 8; versionName '8.0' }
           }
           dependencies {
               implementation 'net.java.dev.jna:jna:5.13.0@aar'
@@ -139,7 +139,7 @@ jobs:
               Runnable resume = this::startWake;
               Runnable ask = this::listenCommand;
               boolean running, busy, awake;
-              String heard = "";
+              String heard = "", found = "";
               static int state;
               static String last = "";
 
@@ -326,7 +326,12 @@ jobs:
 
                   boolean more(String t) {
                       if (has(t, "লেখো", "লিখো", "লিখুন", "টাইপ", "সার্চ", "খোঁজ", "খুঁজ", "চাপো", "ক্লিক")) return false;
-                      android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+                      if (has(t, "কন্টাক্ট", "কনট্যাক্ট", "কন্ট্যাক্ট", "ফোনবুক", "contact") && !has(t, "কল", "call")) {
+                      say("কন্টাক্ট খুলছি");
+                      go(new Intent(Intent.ACTION_VIEW, android.provider.ContactsContract.Contacts.CONTENT_URI));
+                      return true;
+                  }
+                  android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
                       if (has(t, "ভলিউম", "সাউন্ড", "আওয়াজ", "volume")) {
                           am.adjustStreamVolume(3, has(t, "কম", "down") ? -1 : 1, 1);
                           say("ঠিক আছে স্যার");
@@ -374,12 +379,13 @@ jobs:
                           say(new java.text.SimpleDateFormat("EEEE, d MMMM yyyy", new Locale("bn", "BD")).format(new Date()));
                       } else if (has(t, "কয়টা বাজে", "কটা বাজে", "সময় কত")) {
                           say("এখন সময় " + new java.text.SimpleDateFormat("h:mm", new Locale("bn", "BD")).format(new Date()));
-                      } else if (has(t, "মেসেজ", "কল", "call") && !t.matches(".*\\p{Nd}{3}.*")) {
+                      } else if (has(t, "মেসেজ", "কল", "call", "ফোন দাও", "ফোন করো", "ফোন দেন") && !t.matches(".*\\p{Nd}{3}.*")) {
                           boolean msg = has(t, "মেসেজ");
                           String number = contact(t);
-                          if (number == null) say("এই নামে কাউকে পাইনি স্যার");
+                          if (checkSelfPermission("android.permission.READ_CONTACTS") != 0) say("আগে Contacts permission দিন স্যার");
+                      else if (number == null) say("এই নামে কাউকে পাইনি স্যার");
                           else {
-                              say(msg ? "মেসেজ খুলছি" : "ডায়ালার খুলছি");
+                              say(found + (msg ? " কে মেসেজ খুলছি" : " এর নম্বর খুলছি"));
                               go(new Intent(msg ? Intent.ACTION_SENDTO : Intent.ACTION_DIAL,
                                       Uri.parse((msg ? "smsto:" : "tel:") + Uri.encode(number))));
                           }
@@ -387,18 +393,36 @@ jobs:
                       return true;
                   }
 
+                      String sound(String text) {
+                      return android.icu.text.Transliterator.getInstance("Bengali-Latin; Latin-ASCII; Lower")
+                              .transliterate(text).replace('f', 'p').replace('v', 'b').replace('z', 'j').replace('q', 'k')
+                              .replaceAll("[^a-z]|[aeiouyhw]", "").replaceAll("(.)\\1+", "$1");
+                  }
+
                   String contact(String t) {
                       if (checkSelfPermission("android.permission.READ_CONTACTS") != 0) return null;
+                      List<String> skip = Arrays.asList(nfc("কল করো কর করুন দাও দেন দিন মেসেজ ফোন কে একটা একটু আমার জার্ভিস call").split(" "));
+                      StringBuilder words = new StringBuilder();
+                      for (String w : nfc(t).split("\\s+"))
+                          if (!skip.contains(w)) words.append(w.endsWith("কে") ? w.substring(0, w.length() - 2) : w).append(' ');
+                      String spoken = words.toString().trim(), key = sound(spoken);
+                      if (spoken.isEmpty()) return null;
                       String best = null;
-                      int length = 1;
+                      int score = 0;
                       try (android.database.Cursor c = getContentResolver().query(
                               android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                               new String[]{"display_name", "data1"}, null, null, null)) {
                           while (c != null && c.moveToNext()) {
                               String name = c.getString(0);
-                              if (name != null && name.length() > length && has(t, name.toLowerCase())) {
+                              if (name == null) continue;
+                              String lower = nfc(name.toLowerCase()).trim();
+                              int now = lower.equals(spoken) ? 3
+                                      : !key.isEmpty() && sound(lower).equals(key) ? 2
+                                      : !key.isEmpty() && sound(lower.split(" ")[0]).equals(key) ? 1 : 0;
+                              if (now > score) {
+                                  score = now;
                                   best = c.getString(1);
-                                  length = name.length();
+                                  found = name;
                               }
                           }
                       }
