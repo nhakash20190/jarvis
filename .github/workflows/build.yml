@@ -189,7 +189,7 @@ jobs:
                   busy = false;
                   state = 0;
                   try {
-                      Recognizer r = new Recognizer(model, 16000f, "[\"hey jarvis\", \"[unk]\"]");
+                      Recognizer r = new Recognizer(model, 16000f, "[\"jarvis\", \"hey jarvis\", \"[unk]\"]");
                       wake = new SpeechService(r, 16000f);
                       wake.startListening(this);
                   } catch (Exception e) { say("মাইক চালু হয়নি"); }
