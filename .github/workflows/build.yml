@@ -17,7 +17,7 @@ jobs:
           android {
               namespace 'com.my.jarvis'
               compileSdk 34
-              defaultConfig { applicationId 'com.my.jarvis'; minSdk 26; targetSdk 33; versionCode 5; versionName '5.0' }
+              defaultConfig { applicationId 'com.my.jarvis'; minSdk 26; targetSdk 33; versionCode 7; versionName '7.0' }
           }
           dependencies {
               implementation 'net.java.dev.jna:jna:5.13.0@aar'
@@ -138,7 +138,8 @@ jobs:
               Handler handler = new Handler(Looper.getMainLooper());
               Runnable resume = this::startWake;
               Runnable ask = this::listenCommand;
-              boolean running, busy;
+              boolean running, busy, awake;
+              String heard = "";
               static int state;
               static String last = "";
 
@@ -202,6 +203,7 @@ jobs:
               public void onResult(String json) {
                   if (busy || !json.contains("jarvis")) return;
                   busy = true;
+                  awake = true;
                   state = 1;
                   stopWake();
                   say("বলুন স্যার");
@@ -214,17 +216,22 @@ jobs:
               public void onError(Exception e) { stopWake(); again(2000); }
 
               void listenCommand() {
-                  if (tts.isSpeaking()) { handler.postDelayed(ask, 300); return; }
+                  handler.removeCallbacks(ask);
+                  if (tts.isSpeaking() || state == 2) { handler.postDelayed(ask, 300); return; }
+                  state = 1;
+                  rec.cancel();
                   Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                   i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                   i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD");
+                  i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5);
                   rec.startListening(i);
-                  again(15000);
+                  again(20000);
               }
 
               void again(int ms) {
                   handler.removeCallbacks(resume);
-                  handler.postDelayed(resume, ms);
+                  handler.removeCallbacks(ask);
+                  handler.postDelayed(awake ? ask : resume, ms);
               }
 
               void say(String s) { last = s; tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "j"); }
@@ -255,7 +262,7 @@ jobs:
                       for (char c : t.toCharArray()) if (Character.isDigit(c)) n.append(Character.digit(c, 10));
                       say("ডায়ালার খুলছি");
                       startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + n)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                  } else if (has(t, "খোল", "খুল", "ওপেন", "open")) {
+                  } else if (has(" " + t + " ", "খোল", "খুল", "ওপেন", "open", " অন ", "চালু", "চালাও")) {
                       open(t);
                   } else ask(t);
               }
@@ -398,14 +405,61 @@ jobs:
                       return best;
                   }
 
+                  String query(String t) {
+                      List<String> skip = Arrays.asList(nfc("সার্চ খোঁজ খোঁজো খুঁজো খুঁজুন করো করে কর করুন দাও দেন দিন "
+                              + "ইউটিউব ইউটিউবে গুগল গুগলে জার্ভিস একটু আমাকে তো গিয়ে খুলে খোলো search youtube google jarvis").split(" "));
+                      StringBuilder q = new StringBuilder();
+                      for (String w : nfc(t).split("\\s+"))
+                          if (!skip.contains(w)) q.append(w).append(' ');
+                      return q.toString().trim();
+                  }
+
+                  void search(String q, boolean youtube) {
+                      String key = getSharedPreferences("j", 0).getString("key", "");
+                      String alternatives = heard;
+                      state = 2;
+                      new Thread(() -> {
+                          String fixed = q;
+                          try {
+                              if (!key.isEmpty()) {
+                                  org.json.JSONObject body = new org.json.JSONObject().put("contents", new org.json.JSONArray()
+                                          .put(turn("user", "A Bangla speech recognizer produced these alternatives for one "
+                                                  + "voice command (separated by |): " + alternatives + ". Reply with ONLY the "
+                                                  + "search words the speaker most likely meant, without command words. Fix "
+                                                  + "mistakes. Write English names in English. Do not add new words.")));
+                                  java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                                          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent").openConnection();
+                                  c.setRequestProperty("Content-Type", "application/json");
+                                  c.setRequestProperty("x-goog-api-key", key);
+                                  c.setConnectTimeout(5000);
+                                  c.setReadTimeout(8000);
+                                  c.setDoOutput(true);
+                                  try (java.io.OutputStream out = c.getOutputStream()) { out.write(body.toString().getBytes("UTF-8")); }
+                                  try (Scanner in = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A")) {
+                                      String reply = new org.json.JSONObject(in.next()).getJSONArray("candidates").getJSONObject(0)
+                                              .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text").trim();
+                                      if (!reply.isEmpty()) fixed = reply;
+                                  }
+                              }
+                          } catch (Exception e) {}
+                          String result = fixed;
+                          handler.post(() -> {
+                              state = 0;
+                              if (!running) return;
+                              say("খুঁজছি " + result);
+                              String url = youtube ? "https://www.youtube.com/results?search_query=" : "https://www.google.com/search?q=";
+                              go(new Intent(Intent.ACTION_VIEW, Uri.parse(url + Uri.encode(result))));
+                          });
+                      }).start();
+                  }
+
               boolean extra(String t) {
                       if (has(t, "সার্চ", "খোঁজ", "খুঁজ", "search")) {
                           boolean yt = has(t, "ইউটিউব", "youtube");
-                          String q = t.replaceAll("সার্চ করো|সার্চ করুন|সার্চ|খোঁজো|খুঁজো|খুঁজুন|search|ইউটিউবে|ইউটিউব|youtube|গুগলে|গুগল|google", "").trim();
-                          String url = yt ? "https://www.youtube.com/results?search_query=" : "https://www.google.com/search?q=";
-                          say("খুঁজছি");
-                          startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url + Uri.encode(q))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                          return true;
+                          String q = query(t);
+                      if (q.isEmpty()) { say("কী খুঁজব স্যার?"); return true; }
+                          search(q, yt);
+                      return true;
                       }
                       boolean type = has(t, "লেখো", "লিখো", "লিখুন", "টাইপ", "type");
                       boolean tap = has(t, "চাপো", "চাপ দাও", "ক্লিক", "click");
@@ -445,10 +499,18 @@ jobs:
 
               public void onResults(Bundle b) {
                   ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                  if (r != null && !r.isEmpty()) command(r.get(0).toLowerCase());
+                  if (r != null && !r.isEmpty()) {
+                      String t = r.get(0).toLowerCase();
+                      heard = String.join(" | ", r);
+                      if (has(t, "ঘুমাও", "ঘুমিয়ে পড়", "থামো", "বিদায়", "বন্ধ হও", "অফ হও")) {
+                          awake = false;
+                          state = 0;
+                          say("ঠিক আছে স্যার, ডাকলে আসব");
+                      } else command(t);
+                  }
                   again(800);
               }
-              public void onError(int e) { say("শুনতে পাইনি"); again(800); }
+              public void onError(int e) { again(800); }
               public void onReadyForSpeech(Bundle b) {}
               public void onBeginningOfSpeech() {}
               public void onRmsChanged(float v) {}
