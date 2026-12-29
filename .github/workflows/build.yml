@@ -17,7 +17,7 @@ jobs:
           android {
               namespace 'com.my.jarvis'
               compileSdk 34
-              defaultConfig { applicationId 'com.my.jarvis'; minSdk 26; targetSdk 33; versionCode 2; versionName '2.0' }
+              defaultConfig { applicationId 'com.my.jarvis'; minSdk 26; targetSdk 33; versionCode 4; versionName '4.0' }
           }
           dependencies {
               implementation 'net.java.dev.jna:jna:5.13.0@aar'
@@ -36,6 +36,8 @@ jobs:
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <uses-permission android:name="android.permission.WAKE_LOCK"/>
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
             <queries>
               <intent><action android:name="android.speech.RecognitionService"/></intent>
               <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
@@ -46,6 +48,13 @@ jobs:
                 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
               </activity>
               <service android:name=".JarvisService" android:foregroundServiceType="microphone" android:exported="false"/>
+              <service android:name=".Notes" android:label="Jarvis" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="false">
+                <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+              </service>
+              <service android:name=".Control" android:label="Jarvis" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="false">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/control"/>
+              </service>
             </application>
           </manifest>
           EOF
@@ -66,7 +75,7 @@ jobs:
                   box.setOrientation(LinearLayout.VERTICAL);
                   box.setPadding(40, 80, 40, 40);
                   button(box, "1. Permission দিন", () -> requestPermissions(new String[]{
-                          "android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS"}, 1));
+                          "android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS", "android.permission.READ_CONTACTS"}, 1));
                   button(box, "2. Display over other apps", () -> startActivity(new Intent(
                           Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
                   button(box, "3. Jarvis চালু করুন", () -> {
@@ -74,6 +83,8 @@ jobs:
                           Toast.makeText(this, "আগে permission দিন", Toast.LENGTH_LONG).show();
                       else startForegroundService(new Intent(this, JarvisService.class));
                   });
+                  button(box, "4. Accessibility চালু করুন", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  button(box, "5. Notification access", () -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
                   button(box, "Jarvis বন্ধ করুন", () -> stopService(new Intent(this, JarvisService.class)));
                   setContentView(box);
               }
@@ -133,7 +144,12 @@ jobs:
                   rec = SpeechRecognizer.createSpeechRecognizer(this);
                   rec.setRecognitionListener(this);
                   StorageService.unpack(this, "model", "model",
-                          m -> { model = m; if (running) startWake(); },
+                          m -> {
+                          model = m;
+                          int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+                          say((h < 12 ? "শুভ সকাল" : h < 17 ? "শুভ দুপুর" : "শুভ সন্ধ্যা") + " স্যার, জার্ভিস প্রস্তুত");
+                          if (running) startWake();
+                      },
                           e -> say("মডেল লোড হয়নি"));
               }
 
@@ -194,18 +210,21 @@ jobs:
               void say(String s) { tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "j"); }
 
               boolean has(String s, String... keys) {
-                  for (String k : keys) if (s.contains(k)) return true;
+                  for (String k : keys)
+                      if (nfc(s).contains(nfc(k))) return true;
                   return false;
               }
 
               void command(String t) {
-                  if (has(t, "টর্চ", "torch")) {
+                  if (more(t)) {
+                  } else if (has(t, "টর্চ", "torch")) {
                       boolean on = !has(t, "বন্ধ", "নেভা", "অফ", "off");
                       try {
                           CameraManager cm = (CameraManager) getSystemService(CAMERA_SERVICE);
                           cm.setTorchMode(cm.getCameraIdList()[0], on);
                           say(on ? "টর্চ জ্বালালাম" : "টর্চ বন্ধ করলাম");
                       } catch (Exception e) { say("টর্চ চালাতে পারলাম না"); }
+                  } else if (extra(t)) {
                   } else if (has(t, "কল", "call")) {
                       StringBuilder n = new StringBuilder();
                       for (char c : t.toCharArray()) if (Character.isDigit(c)) n.append(Character.digit(c, 10));
@@ -215,6 +234,124 @@ jobs:
                       open(t);
                   } else say("এটা আমি এখনো পারি না");
               }
+
+                      String nfc(String s) {
+                      return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC);
+                  }
+
+                  void go(Intent i) {
+                      try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+                      catch (Exception e) { say("এটা খুলতে পারলাম না"); }
+                  }
+
+                  boolean more(String t) {
+                      if (has(t, "লেখো", "লিখো", "লিখুন", "টাইপ", "সার্চ", "খোঁজ", "খুঁজ", "চাপো", "ক্লিক")) return false;
+                      android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+                      if (has(t, "ভলিউম", "সাউন্ড", "আওয়াজ", "volume")) {
+                          am.adjustStreamVolume(3, has(t, "কম", "down") ? -1 : 1, 1);
+                          say("ঠিক আছে স্যার");
+                      } else if (has(t, "গান", "মিউজিক", "music")) {
+                          int key = has(t, "পরের", "next") ? 87 : has(t, "আগের") ? 88 : has(t, "থামা", "বন্ধ", "stop") ? 127 : 126;
+                          am.dispatchMediaKeyEvent(new android.view.KeyEvent(0, key));
+                          am.dispatchMediaKeyEvent(new android.view.KeyEvent(1, key));
+                      } else if (has(t, "নোটিফিকেশন", "notification")) {
+                          say(Notes.me == null ? "আগে Notification access চালু করুন" : Notes.me.read());
+                      } else if (has(t, "স্ক্রিন", "screen") && has(t, "পড়", "read")) {
+                          say(Control.me == null ? "আগে Accessibility চালু করুন" : Control.me.read());
+                      } else if (has(t, "অ্যালার্ম", "এলার্ম", "alarm", "টাইমার", "রিমাইন্ডার", "মনে করিয়ে", "timer")) {
+                          ArrayList<Integer> n = new ArrayList<>();
+                          java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\p{Nd}{1,3}").matcher(t);
+                          while (m.find()) {
+                              int v = 0;
+                              for (char c : m.group().toCharArray()) v = v * 10 + Character.digit(c, 10);
+                              n.add(v);
+                          }
+                          if (n.isEmpty()) say("সময়টা সংখ্যাসহ বলুন স্যার");
+                          else if (has(t, "অ্যালার্ম", "এলার্ম", "alarm")) {
+                              int h = n.get(0);
+                              if (h < 12 && has(t, "বিকাল", "বিকেল", "সন্ধ্যা", "দুপুর", "রাত")) h += 12;
+                              if (has(t, "রাত") && n.get(0) == 12) h = 0;
+                              say("অ্যালার্ম দিচ্ছি স্যার");
+                              go(new Intent("android.intent.action.SET_ALARM")
+                                      .putExtra("android.intent.extra.alarm.HOUR", h)
+                                      .putExtra("android.intent.extra.alarm.MINUTES", n.size() > 1 ? n.get(1) : 0)
+                                      .putExtra("android.intent.extra.alarm.SKIP_UI", true));
+                          } else {
+                              int unit = has(t, "ঘণ্টা", "ঘন্টা") ? 3600 : has(t, "সেকেন্ড") ? 1 : 60;
+                              say("টাইমার দিচ্ছি স্যার");
+                              go(new Intent("android.intent.action.SET_TIMER")
+                                      .putExtra("android.intent.extra.alarm.LENGTH", n.get(0) * unit)
+                                      .putExtra("android.intent.extra.alarm.MESSAGE", "Jarvis")
+                                      .putExtra("android.intent.extra.alarm.SKIP_UI", true));
+                          }
+                      } else if (has(t, "আবহাওয়া", "weather")) {
+                          say("আবহাওয়া দেখাচ্ছি");
+                          go(new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=weather")));
+                      } else if (has(t, "ব্যাটারি", "চার্জ", "battery")) {
+                          int p = ((BatteryManager) getSystemService(BATTERY_SERVICE)).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                          say("ব্যাটারি " + p + " শতাংশ স্যার");
+                      } else if (has(t, "তারিখ", "date")) {
+                          say(new java.text.SimpleDateFormat("EEEE, d MMMM yyyy", new Locale("bn", "BD")).format(new Date()));
+                      } else if (has(t, "কয়টা বাজে", "কটা বাজে", "সময় কত")) {
+                          say("এখন সময় " + new java.text.SimpleDateFormat("h:mm", new Locale("bn", "BD")).format(new Date()));
+                      } else if (has(t, "মেসেজ", "কল", "call") && !t.matches(".*\\p{Nd}{3}.*")) {
+                          boolean msg = has(t, "মেসেজ");
+                          String number = contact(t);
+                          if (number == null) say("এই নামে কাউকে পাইনি স্যার");
+                          else {
+                              say(msg ? "মেসেজ খুলছি" : "ডায়ালার খুলছি");
+                              go(new Intent(msg ? Intent.ACTION_SENDTO : Intent.ACTION_DIAL,
+                                      Uri.parse((msg ? "smsto:" : "tel:") + Uri.encode(number))));
+                          }
+                      } else return false;
+                      return true;
+                  }
+
+                  String contact(String t) {
+                      if (checkSelfPermission("android.permission.READ_CONTACTS") != 0) return null;
+                      String best = null;
+                      int length = 1;
+                      try (android.database.Cursor c = getContentResolver().query(
+                              android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                              new String[]{"display_name", "data1"}, null, null, null)) {
+                          while (c != null && c.moveToNext()) {
+                              String name = c.getString(0);
+                              if (name != null && name.length() > length && has(t, name.toLowerCase())) {
+                                  best = c.getString(1);
+                                  length = name.length();
+                              }
+                          }
+                      }
+                      return best;
+                  }
+
+              boolean extra(String t) {
+                      if (has(t, "সার্চ", "খোঁজ", "খুঁজ", "search")) {
+                          boolean yt = has(t, "ইউটিউব", "youtube");
+                          String q = t.replaceAll("সার্চ করো|সার্চ করুন|সার্চ|খোঁজো|খুঁজো|খুঁজুন|search|ইউটিউবে|ইউটিউব|youtube|গুগলে|গুগল|google", "").trim();
+                          String url = yt ? "https://www.youtube.com/results?search_query=" : "https://www.google.com/search?q=";
+                          say("খুঁজছি");
+                          startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url + Uri.encode(q))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                          return true;
+                      }
+                      boolean type = has(t, "লেখো", "লিখো", "লিখুন", "টাইপ", "type");
+                      boolean tap = has(t, "চাপো", "চাপ দাও", "ক্লিক", "click");
+                      boolean up = has(t, "উপরে", "ওপরে", "আগের ভিডিও");
+                      boolean down = has(t, "নিচে", "পরের", "স্ক্রল", "scroll");
+                      boolean back = has(t, "পিছনে", "পেছনে", "ব্যাক", "back");
+                      boolean home = has(t, "বন্ধ", "হোম", "close", "home");
+                      if (!(type || tap || up || down || back || home)) return false;
+                      Control c = Control.me;
+                      if (c == null) { say("আগে Accessibility চালু করুন"); return true; }
+                      boolean ok;
+                      if (type) ok = c.type(t.replaceAll("টাইপ করো|টাইপ|লেখো|লিখো|লিখুন|type", "").trim());
+                      else if (tap) ok = c.tap(t.replaceAll("চাপ দাও|চাপো|ক্লিক করো|ক্লিক|click", "").trim());
+                      else if (up) ok = c.swipe(false);
+                      else if (down) ok = c.swipe(true);
+                      else ok = c.performGlobalAction(back ? Control.GLOBAL_ACTION_BACK : Control.GLOBAL_ACTION_HOME);
+                      if (!ok) say("করতে পারলাম না");
+                      return true;
+                  }
 
               void open(String t) {
                   String[][] names = {{"ইউটিউব", "youtube"}, {"ফেসবুক", "facebook"}, {"হোয়াটসঅ্যাপ", "whatsapp"},
@@ -246,6 +383,97 @@ jobs:
               public void onEndOfSpeech() {}
               public void onPartialResults(Bundle b) {}
               public void onEvent(int a, Bundle b) {}
+          }
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/control.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canRetrieveWindowContent="true"
+              android:canPerformGestures="true"/>
+          EOF
+          cat > app/src/main/java/com/my/jarvis/Control.java <<'EOF'
+          package com.my.jarvis;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.graphics.Path;
+          import android.os.Bundle;
+          import android.util.DisplayMetrics;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+
+          public class Control extends AccessibilityService {
+              static Control me;
+              protected void onServiceConnected() { me = this; }
+              public void onDestroy() { me = null; super.onDestroy(); }
+              public void onAccessibilityEvent(AccessibilityEvent e) {}
+              public void onInterrupt() {}
+
+              boolean swipe(boolean next) {
+                  DisplayMetrics d = getResources().getDisplayMetrics();
+                  Path p = new Path();
+                  p.moveTo(d.widthPixels / 2f, d.heightPixels * (next ? 0.75f : 0.3f));
+                  p.lineTo(d.widthPixels / 2f, d.heightPixels * (next ? 0.3f : 0.75f));
+                  return dispatchGesture(new GestureDescription.Builder()
+                          .addStroke(new GestureDescription.StrokeDescription(p, 0, 300)).build(), null, null);
+              }
+
+              boolean type(String text) {
+                  AccessibilityNodeInfo n = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+                  if (n == null) return false;
+                  Bundle b = new Bundle();
+                  b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                  return n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b);
+              }
+
+              String read() {
+                  StringBuilder s = new StringBuilder();
+                  collect(getRootInActiveWindow(), s);
+                  return s.length() == 0 ? "পড়ার মতো কিছু পাইনি" : s.toString();
+              }
+
+              void collect(AccessibilityNodeInfo n, StringBuilder s) {
+                  if (n == null || s.length() > 600) return;
+                  if (n.getText() != null && !n.isPassword()) s.append(n.getText()).append(". ");
+                  for (int i = 0; i < n.getChildCount(); i++) collect(n.getChild(i), s);
+              }
+
+              boolean tap(String word) {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null || word.isEmpty()) return false;
+                  for (AccessibilityNodeInfo n : root.findAccessibilityNodeInfosByText(word))
+                      for (; n != null; n = n.getParent())
+                          if (n.isClickable()) return n.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                  return false;
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/my/jarvis/Notes.java <<'EOF'
+          package com.my.jarvis;
+
+          import android.app.Notification;
+          import android.service.notification.NotificationListenerService;
+          import android.service.notification.StatusBarNotification;
+
+          public class Notes extends NotificationListenerService {
+              static Notes me;
+              public void onListenerConnected() { me = this; }
+              public void onListenerDisconnected() { me = null; }
+
+              String read() {
+                  StringBuilder s = new StringBuilder();
+                  int count = 0;
+                  for (StatusBarNotification n : getActiveNotifications()) {
+                      CharSequence title = n.getNotification().extras.getCharSequence(Notification.EXTRA_TITLE);
+                      CharSequence text = n.getNotification().extras.getCharSequence(Notification.EXTRA_TEXT);
+                      if (n.getPackageName().equals(getPackageName()) || n.isOngoing() || title == null) continue;
+                      s.append(title).append(". ").append(text == null ? "" : text).append(". ");
+                      if (++count == 5) break;
+                  }
+                  return count == 0 ? "নতুন কোনো notification নেই স্যার" : s.toString();
+              }
           }
           EOF
       - uses: actions/setup-java@v4
