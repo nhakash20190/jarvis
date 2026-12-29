@@ -17,7 +17,7 @@ jobs:
           android {
               namespace 'com.my.jarvis'
               compileSdk 34
-              defaultConfig { applicationId 'com.my.jarvis'; minSdk 26; targetSdk 33; versionCode 4; versionName '4.0' }
+              defaultConfig { applicationId 'com.my.jarvis'; minSdk 26; targetSdk 33; versionCode 5; versionName '5.0' }
           }
           dependencies {
               implementation 'net.java.dev.jna:jna:5.13.0@aar'
@@ -36,6 +36,7 @@ jobs:
             <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
             <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
             <uses-permission android:name="android.permission.WAKE_LOCK"/>
+            <uses-permission android:name="android.permission.INTERNET"/>
             <uses-permission android:name="android.permission.READ_CONTACTS"/>
             <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
             <queries>
@@ -73,7 +74,7 @@ jobs:
                   super.onCreate(b);
                   LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
-                  box.setPadding(40, 80, 40, 40);
+                  box.setPadding(40, 40, 40, 80);
                   button(box, "1. Permission দিন", () -> requestPermissions(new String[]{
                           "android.permission.RECORD_AUDIO", "android.permission.POST_NOTIFICATIONS", "android.permission.READ_CONTACTS"}, 1));
                   button(box, "2. Display over other apps", () -> startActivity(new Intent(
@@ -86,7 +87,21 @@ jobs:
                   button(box, "4. Accessibility চালু করুন", () -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
                   button(box, "5. Notification access", () -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
                   button(box, "Jarvis বন্ধ করুন", () -> stopService(new Intent(this, JarvisService.class)));
-                  setContentView(box);
+                  EditText key = new EditText(this);
+                  key.setHint("Gemini API key এখানে paste করুন");
+                  key.setInputType(0x81);
+                  box.addView(key);
+                  button(box, "API key সেভ করুন", () -> {
+                      getSharedPreferences("j", 0).edit().putString("key", key.getText().toString().trim()).apply();
+                      key.setText("");
+                      Toast.makeText(this, "সেভ হয়েছে", Toast.LENGTH_SHORT).show();
+                  });
+                  button(box, "Memory মুছুন", () -> getSharedPreferences("j", 0).edit().remove("history").apply());
+                  box.addView(new Hud(this), 0, new LinearLayout.LayoutParams(-1, 700));
+                  box.setBackgroundColor(0xFF000814);
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(box);
+                  setContentView(scroll);
               }
 
               void button(LinearLayout box, String text, Runnable action) {
@@ -124,6 +139,8 @@ jobs:
               Runnable resume = this::startWake;
               Runnable ask = this::listenCommand;
               boolean running, busy;
+              static int state;
+              static String last = "";
 
               public IBinder onBind(Intent i) { return null; }
 
@@ -157,6 +174,7 @@ jobs:
 
               public void onDestroy() {
                   running = false;
+                  state = 0;
                   handler.removeCallbacksAndMessages(null);
                   stopWake();
                   rec.destroy();
@@ -169,6 +187,7 @@ jobs:
                   if (!running || model == null || wake != null) return;
                   if (tts.isSpeaking()) { handler.postDelayed(resume, 500); return; }
                   busy = false;
+                  state = 0;
                   try {
                       Recognizer r = new Recognizer(model, 16000f, "[\"hey jarvis\", \"[unk]\"]");
                       wake = new SpeechService(r, 16000f);
@@ -183,6 +202,7 @@ jobs:
               public void onResult(String json) {
                   if (busy || !json.contains("jarvis")) return;
                   busy = true;
+                  state = 1;
                   stopWake();
                   say("বলুন স্যার");
                   handler.postDelayed(ask, 1200);
@@ -207,7 +227,7 @@ jobs:
                   handler.postDelayed(resume, ms);
               }
 
-              void say(String s) { tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "j"); }
+              void say(String s) { last = s; tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "j"); }
 
               boolean has(String s, String... keys) {
                   for (String k : keys)
@@ -216,7 +236,12 @@ jobs:
               }
 
               void command(String t) {
-                  if (more(t)) {
+                  if (has(t, "ভুলে যাও")) {
+                      getSharedPreferences("j", 0).edit().remove("history").apply();
+                      say("ঠিক আছে স্যার, সব ভুলে গেলাম");
+                  } else if (has(t, "জিজ্ঞেস", "প্রশ্ন")) {
+                      ask(t);
+                  } else if (more(t)) {
                   } else if (has(t, "টর্চ", "torch")) {
                       boolean on = !has(t, "বন্ধ", "নেভা", "অফ", "off");
                       try {
@@ -232,10 +257,58 @@ jobs:
                       startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + n)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                   } else if (has(t, "খোল", "খুল", "ওপেন", "open")) {
                       open(t);
-                  } else say("এটা আমি এখনো পারি না");
+                  } else ask(t);
               }
 
-                      String nfc(String s) {
+                          void ask(String question) {
+                      android.content.SharedPreferences p = getSharedPreferences("j", 0);
+                      String key = p.getString("key", "");
+                      if (key.isEmpty()) { say("আগে অ্যাপে Gemini API key দিন স্যার"); return; }
+                      state = 2;
+                      new Thread(() -> {
+                          String answer;
+                          try {
+                              org.json.JSONArray old = new org.json.JSONArray(p.getString("history", "[]"));
+                              org.json.JSONArray history = new org.json.JSONArray();
+                              for (int i = Math.max(0, old.length() - 20); i < old.length(); i++) history.put(old.get(i));
+                              history.put(turn("user", question));
+                              org.json.JSONObject body = new org.json.JSONObject()
+                                      .put("systemInstruction", new org.json.JSONObject().put("parts", parts(
+                                              "You are Jarvis, a polite voice assistant. Call the user sir. Reply in Bangla, "
+                                              + "in at most 3 short sentences, plain text. You cannot control the phone yourself, "
+                                              + "so never claim that you did an action.")))
+                                      .put("contents", history);
+                              java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(
+                                      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent").openConnection();
+                              c.setRequestProperty("Content-Type", "application/json");
+                              c.setRequestProperty("x-goog-api-key", key);
+                              c.setConnectTimeout(15000);
+                              c.setReadTimeout(30000);
+                              c.setDoOutput(true);
+                              try (java.io.OutputStream out = c.getOutputStream()) { out.write(body.toString().getBytes("UTF-8")); }
+                              int code = c.getResponseCode();
+                              if (code != 200) answer = "Gemini error " + code;
+                              else try (Scanner in = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A")) {
+                                  answer = new org.json.JSONObject(in.next()).getJSONArray("candidates").getJSONObject(0)
+                                          .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
+                                  history.put(turn("model", answer));
+                                  p.edit().putString("history", history.toString()).apply();
+                              }
+                          } catch (Exception e) { answer = "ইন্টারনেট বা AI-তে সমস্যা হচ্ছে স্যার"; }
+                          String reply = answer;
+                          handler.post(() -> { state = 0; if (running) say(reply); });
+                      }).start();
+                  }
+
+                  org.json.JSONArray parts(String text) throws org.json.JSONException {
+                      return new org.json.JSONArray().put(new org.json.JSONObject().put("text", text));
+                  }
+
+                  org.json.JSONObject turn(String role, String text) throws org.json.JSONException {
+                      return new org.json.JSONObject().put("role", role).put("parts", parts(text));
+                  }
+
+              String nfc(String s) {
                       return java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC);
                   }
 
@@ -473,6 +546,43 @@ jobs:
                       if (++count == 5) break;
                   }
                   return count == 0 ? "নতুন কোনো notification নেই স্যার" : s.toString();
+              }
+          }
+          EOF
+          cat > app/src/main/java/com/my/jarvis/Hud.java <<'EOF'
+          package com.my.jarvis;
+
+          import android.content.Context;
+          import android.graphics.*;
+          import android.os.SystemClock;
+          import android.view.View;
+
+          public class Hud extends View {
+              Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              public Hud(Context c) { super(c); }
+
+              protected void onDraw(Canvas g) {
+                  float x = getWidth() / 2f, y = getHeight() / 2f, r = Math.min(x, y) * 0.9f;
+                  long now = SystemClock.uptimeMillis();
+                  int state = JarvisService.state;
+                  int color = state == 1 ? 0xFF00FF99 : state == 2 ? 0xFFFFB300 : 0xFF00D8FF;
+                  float speed = state == 0 ? 0.03f : 0.15f;
+                  p.setColor(color);
+                  p.setStyle(Paint.Style.STROKE);
+                  for (int ring = 0; ring < 4; ring++) {
+                      float size = r * (1 - ring * 0.17f);
+                      float start = (now * speed * (ring + 1) * (ring % 2 == 0 ? 1 : -1)) % 360;
+                      p.setStrokeWidth(ring == 1 ? 22 : 6);
+                      for (int part = 0; part < 3; part++)
+                          g.drawArc(x - size, y - size, x + size, y + size, start + part * 120, 60 + ring * 12, false, p);
+                  }
+                  p.setStrokeWidth(4);
+                  g.drawCircle(x, y, r * 0.3f + (float) Math.sin(now / (state == 0 ? 600.0 : 120.0)) * 10, p);
+                  p.setStyle(Paint.Style.FILL);
+                  p.setTextAlign(Paint.Align.CENTER);
+                  p.setTextSize(44);
+                  g.drawText("J.A.R.V.I.S", x, y + 15, p);
+                  postInvalidateDelayed(33);
               }
           }
           EOF
